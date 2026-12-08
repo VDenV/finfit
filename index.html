@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<title>Нейронный импульс</title>
+<meta name="claude:search" content="Full-screen interactive generative art: white rays burst from the centre of a black screen as electrons run through a branching neural graph, pulsing. Touching or dragging triggers a random reaction: shockwave, vortex, reversal, slow motion, rewiring, sparks. Audio-visual style particle visualizer, neuron animation, starburst.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;overflow:hidden;overscroll-behavior:none;color-scheme:dark}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair;outline:0;-webkit-tap-highlight-color:transparent}
+#hint{position:fixed;left:0;right:0;bottom:36px;margin:0;text-align:center;font:400 16px/1.4 system-ui,sans-serif;color:#fff;text-shadow:0 0 8px #000,0 0 3px #000;pointer-events:none;transition:opacity .8s;user-select:none;-webkit-user-select:none}
+</style></head><body>
+<canvas id="c" tabindex="0" role="img" aria-label="Лучи нейронных импульсов из центра экрана. Касание или пробел меняет активность."></canvas>
+<p id="hint">Коснитесь экрана</p>
+<script>
+{
+const cv=document.getElementById('c'),hint=document.getElementById('hint');
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const gl=cv.getContext('webgl',{alpha:false,antialias:false,powerPreference:'high-performance'});
+const rnd=(a=1,b)=>b===undefined?Math.random()*a:a+Math.random()*(b-a);
+const pick=a=>a[Math.random()*a.length|0];
+const TAU=Math.PI*2;
+
+/* ---------- WebGL: мягкие светящиеся четырёхугольники ---------- */
+const MAXQ=16000,F=8,buf=new Float32Array(MAXQ*4*F);let q=0,uRes;
+function initGL(){
+  const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o};
+  const p=gl.createProgram();
+  gl.attachShader(p,sh(gl.VERTEX_SHADER,`attribute vec2 p;attribute vec3 k;attribute vec3 c;uniform vec2 r;varying vec3 vk;varying vec3 vc;
+  void main(){vk=k;vc=c;gl_Position=vec4(p.x/r.x*2.-1.,1.-p.y/r.y*2.,0.,1.);}`));
+  gl.attachShader(p,sh(gl.FRAGMENT_SHADER,`precision mediump float;varying vec3 vk;varying vec3 vc;
+  void main(){float f;
+    if(vk.z>1.5){f=1.-vk.x*vk.x;f*=f;}
+    else if(vk.z>.5){f=max(0.,1.-dot(vk.xy,vk.xy));f*=f*f;}
+    else{f=1.-vk.x*vk.x;float t=vk.y*.5+.5;f*=f*t*t;}
+    gl_FragColor=vec4(vc*f,1.);}`));
+  ['p','k','c'].forEach((n,i)=>gl.bindAttribLocation(p,i,n));
+  gl.linkProgram(p);gl.useProgram(p);uRes=gl.getUniformLocation(p,'r');
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,buf.byteLength,gl.DYNAMIC_DRAW);
+  const ix=new Uint16Array(MAXQ*6);
+  for(let i=0;i<MAXQ;i++)ix.set([i*4,i*4+1,i*4+2,i*4+2,i*4+1,i*4+3],i*6);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ix,gl.STATIC_DRAW);
+  [[2,0],[3,8],[3,20]].forEach(([n,o],i)=>{gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,32,o)});
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.clearColor(0,0,0,1);
+}
+function vert(o,x,y,u,v,k,r,g,b){buf[o]=x;buf[o+1]=y;buf[o+2]=u;buf[o+3]=v;buf[o+4]=k;buf[o+5]=r;buf[o+6]=g;buf[o+7]=b}
+function line(x0,y0,x1,y1,w,r,g,b,kind){
+  if(q>=MAXQ)return;
+  let dx=x1-x0,dy=y1-y0,l=Math.hypot(dx,dy);if(l<.01){dx=1;l=1}
+  if(l<w*2&&kind===0){x0=x1-dx/l*w*2;y0=y1-dy/l*w*2}
+  const nx=-dy/l*w,ny=dx/l*w,o=q++*32;
+  vert(o,x0+nx,y0+ny,1,-1,kind,r,g,b);vert(o+8,x0-nx,y0-ny,-1,-1,kind,r,g,b);
+  vert(o+16,x1+nx,y1+ny,1,1,kind,r,g,b);vert(o+24,x1-nx,y1-ny,-1,1,kind,r,g,b);
+}
+function dot(x,y,s,r,g,b){
+  if(q>=MAXQ)return;const o=q++*32;
+  vert(o,x-s,y-s,-1,-1,1,r,g,b);vert(o+8,x+s,y-s,1,-1,1,r,g,b);
+  vert(o+16,x-s,y+s,-1,1,1,r,g,b);vert(o+24,x+s,y+s,1,1,1,r,g,b);
+}
+
+/* ---------- Граф: дендриты, ветвящиеся из центра ---------- */
+let W=1,H=1,D=1,CX=0,CY=0,R=1;
+const LV=[.03,.075,.14,.24,.38,.58,.82,1.12],NP=24;
+let nodes=[],prim=[],leaves=[];
+const E=new Float32Array(NP).fill(.6);
+function makeNode(par,lv,a,k){
+  const n={par,lv,k,a,r:lv<0?0:LV[lv]*rnd(.87,1.13),kids:[],x:0,y:0,vx:0,vy:0,g:0,ph:rnd(TAU),L:1,i:nodes.length};
+  nodes.push(n);if(par)par.kids.push(n);return n;
+}
+function build(){
+  nodes=[];prim=[];
+  const root=makeNode(null,-1,0,0),cl=Array.from({length:9},(_,i)=>(i+rnd(-.3,.3))/9*TAU);
+  for(let k=0;k<NP;k++){
+    const a=k<19?cl[k%9]+rnd(-.2,.2):rnd(TAU);
+    const p=makeNode(root,0,a,k);prim.push(p);
+    let front=[p];
+    while(front.length){
+      const next=[];
+      for(const n of front){
+        if(n.lv>=LV.length-1||nodes.length>1900||(n.lv>2&&Math.random()<.09))continue;
+        const m=Math.random(),c=m<.46?1:m<.89?2:3,s=.34/(1+n.lv*.55);
+        for(let i=0;i<c;i++)next.push(makeNode(n,n.lv+1,n.a+(c>1?(i/(c-1)-.5)*s*1.5:0)+rnd(-s,s)*.4,k));
+      }
+      front=next;
+    }
+  }
+  leaves=nodes.filter(n=>n.lv>=0&&!n.kids.length);
+}
+function home(n,t){
+  const a=n.a+Math.sin(t*.35+n.ph)*.018+spin,r=n.r*R*(1+Math.sin(t*.8+n.ph)*.015+breath*.05);
+  hx=CX+Math.cos(a)*r;hy=CY+Math.sin(a)*r;
+}
+let hx=0,hy=0,spin=0,breath=0;
+/* перестройка связей: ветви плавно уходят под новые углы */
+function rewire(){
+  const f=rnd(1.5,3.5)|0,ph=rnd(TAU),amp=rnd(.15,.35);
+  for(const n of nodes)n.ta=(n.a0??=n.a)+Math.sin(n.a0*f+ph)*amp+rnd(-.05,.05);
+}
+
+/* ---------- Электроны ---------- */
+const COL=[[1,1,1],[.86,.93,1],[1,.9,.97],[1,.93,.3]];
+let els=[],active=0;
+function spawn(e,back){
+  e.spark=0;
+  if(back){e.n=pick(leaves);e.t=1;return}
+  let a=pick(prim),b=pick(prim);e.n=E[a.k]>E[b.k]?a:b;e.t=0;
+}
+function makeEls(){
+  const N=innerWidth<700?5200:8500;
+  els=Array.from({length:N},()=>{
+    const c=Math.random(),e={n:pick(nodes.slice(1)),t:rnd(),lane:(rnd(-1,1)+rnd(-1,1))*.5,s:rnd(.45,1.5),len:Math.random()<.4?rnd(.01,.03):rnd(.05,.17),c:c<.58?0:c<.78?1:c<.92?2:3,b:rnd(.25,1),w:rnd(.6,1.25),spark:0,x:0,y:0,vx:0,vy:0};
+    return e;
+  });
+  active=N;
+}
+
+/* ---------- Реакции ---------- */
+let flow=1,flowT=1,tempo=1,tempoT=1,gain=1,waves=[],fields=[],timers=[],last=-1,now=0;
+const after=(s,f)=>timers.push({at:now+s,f});
+const wave=(x,y,amp,sp,w=.07)=>{waves.push({x,y,r:0,amp,sp,w});if(waves.length>7)waves.shift()};
+function scatter(x,y,rad,force){
+  for(let i=0;i<active;i++){const e=els[i];if(e.spark>0)continue;
+    const dx=e.px-x,dy=e.py-y,d=Math.hypot(dx,dy)||1;
+    if(d<rad&&Math.random()<.8){const f=force*(1-d/rad)*rnd(.3,1.3)*R;e.spark=rnd(.8,2.2);e.x=e.px;e.y=e.py;e.vx=dx/d*f+rnd(-.1,.1)*R;e.vy=dy/d*f+rnd(-.1,.1)*R}}
+}
+function kick(x,y,rad,f){for(const n of nodes){const dx=n.x-x,dy=n.y-y,d=Math.hypot(dx,dy)||1;if(d<rad){const m=f*R*(1-d/rad);n.vx+=dx/d*m;n.vy+=dy/d*m}}}
+/* импульс по цепочке от ближайшего синапса к центру */
+let arcs=[];
+function arc(x,y){
+  let b=null,m=1e9;for(const n of nodes){if(n.lv<1)continue;const d=(n.x-x)**2+(n.y-y)**2;if(d<m){m=d;b=n}}
+  if(b){E[b.k]=Math.min(3,E[b.k]+1.6);arcs.push({x,y,n:b,life:1});if(arcs.length>8)arcs.shift();for(let n=b;n;n=n.par)n.g+=1.6}
+}
+const RE=[
+  (x,y)=>{kick(x,y,R*rnd(.5,.9),rnd(1,2));wave(x,y,2,rnd(.8,1.4))},                                   // ударная волна
+  (x,y)=>{fields.push({x,y,life:rnd(1.4,2.6),max:2.6,swirl:rnd(5,9)*pick([-1,1]),pull:rnd(-1,2),rad:R*rnd(.5,.9)})}, // вихрь
+  (x,y)=>{flowT=-rnd(1,1.8);wave(x,y,1.3,.9);after(rnd(1,2),()=>{flowT=1;wave(CX,CY,2.5,1.4);kick(CX,CY,R,.8)})},   // обратный ток
+  (x,y)=>{tempoT=.06;after(rnd(.6,1.1),()=>{tempoT=rnd(2.2,3.2);wave(CX,CY,3,1.6);wave(x,y,1.6,1);after(.6,()=>tempoT=1)})}, // замирание и вспышка
+  (x,y)=>{rewire();wave(x,y,1.5,.8)},                                                                // новые связи
+  (x,y)=>{scatter(x,y,R*rnd(.4,.8),rnd(.5,1.1));wave(x,y,1,1.2)},                                     // распад на искры
+  (x,y)=>{const n=rnd(5,12)|0;for(let i=0;i<n;i++)after(i*rnd(.06,.11),()=>{E[rnd(NP)|0]=3;wave(CX,CY,.9,rnd(1,2),.03)})}, // дробь разрядов
+  (x,y)=>{const a=Math.atan2(y-CY,x-CX);prim.forEach(p=>{E[p.k]=Math.cos(p.a-a)>.4?3:.05});wave(CX,CY,1.5,1.2)}, // возбуждение сектора
+  (x,y)=>{spinV+=rnd(1.2,2.6)*pick([-1,1]);wave(CX,CY,1.2,1)}                                         // закрутка графа
+];
+let spinV=0;
+function react(x,y){
+  let i;do i=rnd(RE.length)|0;while(i===last);last=i;
+  arc(x,y);RE[i](x,y);
+  if(Math.random()<.3){const j=rnd(RE.length)|0;if(j!==i)after(rnd(.15,.5),()=>RE[j](x,y))}
+  hint.style.opacity=0;
+}
+const ptr=new Map();
+const at=e=>[e.clientX*D,e.clientY*D];
+cv.addEventListener('pointerdown',e=>{e.preventDefault();const[x,y]=at(e);ptr.set(e.pointerId,{x,y,d:0,t:now,pull:pick([-1,1,1])});try{cv.setPointerCapture(e.pointerId)}catch(_){}react(x,y)});
+cv.addEventListener('pointermove',e=>{const p=ptr.get(e.pointerId);if(!p)return;const[x,y]=at(e);p.d+=Math.hypot(x-p.x,y-p.y);p.x=x;p.y=y;
+  if(p.d>R*.12){p.d=0;arc(x,y);if(Math.random()<.4)wave(x,y,.8,1);if(Math.random()<.12)react(x,y)}});
+const up=e=>{const p=ptr.get(e.pointerId);if(!p)return;ptr.delete(e.pointerId);
+  const h=Math.min(2,now-p.t);if(h>.45){kick(p.x,p.y,R*.8,h);scatter(p.x,p.y,R*.15*(1+h),.5*h);wave(p.x,p.y,1+h,1.3)}};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('keydown',e=>{if(e.code==='Space'||e.code==='Enter'){e.preventDefault();react(rnd(W),rnd(H))}});
+
+/* ---------- Кадр ---------- */
+function size(){
+  D=Math.min(devicePixelRatio||1,2);W=cv.width=Math.max(1,innerWidth*D|0);H=cv.height=Math.max(1,innerHeight*D|0);
+  CX=W/2;CY=H/2;R=Math.hypot(W,H)/2;gl.viewport(0,0,W,H);gl.uniform2f(uRes,W,H);
+  for(const n of nodes){home(n,now);n.x=hx;n.y=hy;n.vx=n.vy=0}
+}
+let px=0,py=0;
+function posAt(n,t,lane){
+  const a=n.par;px=a.x+(n.x-a.x)*t;py=a.y+(n.y-a.y)*t;
+  const l=lane*.034,ox=px-CX,oy=py-CY;px-=oy*l;py+=ox*l;
+}
+let beat=.3,prev=0,slow=0;
+function frame(ms){
+  requestAnimationFrame(frame);
+  if(lost)return;
+  const raw=(ms-prev)/1000;prev=ms;
+  const dt=Math.min(raw,.04)||.016;
+  slow=slow*.95+raw*.05;if(slow>.028&&slow<.2&&active>2200&&now>2)active-=25;
+  now+=dt;
+  for(let i=timers.length-1;i>=0;i--)if(timers[i].at<=now){const f=timers[i].f;timers.splice(i,1);f()}
+  flow+=(flowT-flow)*Math.min(1,dt*4);tempo+=(tempoT-tempo)*Math.min(1,dt*6);
+  spin+=spinV*dt;spinV*=Math.exp(-dt*1.6);breath*=Math.exp(-dt*5);
+  /* самопроизвольный пульс */
+  if((beat-=dt*tempo)<0){
+    beat=rnd(.45,1.15);const s=rnd(.4,1);
+    if(!calm){breath=s;wave(CX,CY,.9+s,rnd(.7,1.3))}
+    for(let i=0;i<7;i++)E[rnd(NP)|0]=rnd(.9,2);
+  }
+  for(let k=0;k<NP;k++)E[k]+=(.5+.3*Math.sin(now*.9+k*2.4)-E[k])*dt*1.1;
+  for(const w of waves)w.r+=w.sp*R*dt;waves=waves.filter(w=>w.r<R*2);
+  for(const f of fields)f.life-=dt;fields=fields.filter(f=>f.life>0);
+
+  /* узлы: пружина к своему месту + поля касаний */
+  const damp=Math.exp(-dt*4.2),dec=Math.exp(-dt*3.5);
+  for(const n of nodes){
+    if(n.ta!==undefined)n.a+=(n.ta-n.a)*dt*2.5;
+    home(n,now);
+    if(n.lv<0){n.x=CX;n.y=CY;continue}
+    let ax=(hx-n.x)*42,ay=(hy-n.y)*42;
+    for(const p of ptr.values()){
+      const dx=p.x-n.x,dy=p.y-n.y,d=Math.hypot(dx,dy)+1,m=R*.55;
+      if(d<m){const f=(1-d/m)*R*9*p.pull*Math.min(1,.3+(now-p.t));ax+=dx/d*f;ay+=dy/d*f;n.g+=(1-d/m)*dt*2}
+    }
+    for(const f of fields){
+      const dx=f.x-n.x,dy=f.y-n.y,d=Math.hypot(dx,dy)+1;
+      if(d<f.rad){const s=(1-d/f.rad)*R*Math.min(1,f.life);ax+=(-dy/d*f.swirl+dx/d*f.pull)*s*1.5;ay+=(dx/d*f.swirl+dy/d*f.pull)*s*1.5}
+    }
+    n.vx=(n.vx+ax*dt)*damp;n.vy=(n.vy+ay*dt)*damp;n.x+=n.vx*dt;n.y+=n.vy*dt;
+    n.g=Math.min(2.5,n.g*dec);
+    n.lit=n.g;
+    for(const w of waves){const z=(Math.hypot(n.x-w.x,n.y-w.y)-w.r)/(w.w*R);if(z*z<6)n.lit+=w.amp*Math.exp(-z*z)*(1-w.r/(R*2))}
+    n.L=Math.hypot(n.x-n.par.x,n.y-n.par.y)+1;
+  }
+  nodes[0].lit=1;
+
+  q=0;
+  /* нити дендритов и синапсы */
+  for(let i=1;i<nodes.length;i++){
+    const n=nodes[i],p=n.par,b=.035+.07*Math.min(2,n.lit)+.03*E[n.k];
+    line(p.x,p.y,n.x,n.y,D*.9,b,b,b*1.08,2);
+    if(n.kids.length!==1&&n.lit>.25){const s=Math.min(1,n.lit*.4);dot(n.x,n.y,D*(2+n.lit*2.2),s,s,s)}
+  }
+  /* электроны */
+  const base=(calm?.12:.42)*tempo*flow;
+  for(let i=0;i<active;i++){
+    const e=els[i],c=COL[e.c];
+    if(e.spark>0){
+      const f=Math.exp(-dt*.9);e.vx*=f;e.vy*=f;e.x+=e.vx*dt*tempo;e.y+=e.vy*dt*tempo;e.spark-=dt;
+      e.px=e.x;e.py=e.y;
+      const b=e.b*Math.min(1,e.spark*1.5);
+      line(e.x-e.vx*.02,e.y-e.vy*.02,e.x,e.y,D*(e.w+.35),c[0]*b,c[1]*b,c[2]*b,0);
+      if(e.spark<=0||e.x<-50||e.y<-50||e.x>W+50||e.y>H+50)spawn(e,flow<0);
+      continue;
+    }
+    let n=e.n;
+    const en=E[n.k],v=base*e.s*(.4+en*.8)*(.16+n.r*1.25+n.lit*.12)*R;
+    e.t+=v*dt/n.L;
+    if(e.t>1){
+      if(n.kids.length){e.t=Math.min(.95,(e.t-1)*n.L/n.kids[0].L);e.n=n=pick(n.kids)}
+      else if(Math.random()<.3&&n.r<1){posAt(n,1,e.lane);e.x=px;e.y=py;e.spark=rnd(.5,1.6);const d=Math.hypot(px-CX,py-CY)+1,s=rnd(.1,.4)*R;e.vx=(px-CX)/d*s+rnd(-.05,.05)*R;e.vy=(py-CY)/d*s+rnd(-.05,.05)*R;continue}
+      else{spawn(e,false);n=e.n}
+    }else if(e.t<0){
+      if(n.par.lv>=0){e.t=1;e.n=n=n.par}else{spawn(e,flow<0);n=e.n}
+    }
+    posAt(n,e.t,e.lane);const x=px,y=py;e.px=x;e.py=y;
+    let back=e.len*R*(.25+n.r*1.1)*Math.min(1.8,.35+Math.abs(tempo*flow)*.5+en*.3),m=n,t=e.t,g=0;
+    while(g++<5){const have=t*m.L;if(back<=have||m.par.lv<0){t=Math.max(0,t-back/m.L);break}back-=have;m=m.par;t=1}
+    posAt(m,t,e.lane);
+    const b=e.b*(.4+en*.6+Math.min(1.6,n.lit)*.7);
+    line(px,py,x,y,D*e.w*(.85+n.r*1.15),c[0]*b,c[1]*b,c[2]*b,0);
+  }
+  /* разряды от касаний */
+  for(const a of arcs){
+    a.life-=dt*2;if(a.life<=0)continue;
+    const b=a.life;let n=a.n,x=a.x,y=a.y;
+    while(n){const jx=n.x+rnd(-2,2)*D,jy=n.y+rnd(-2,2)*D;line(x,y,jx,jy,D*(1+b*1.6),b,b,b*.8,2);x=jx;y=jy;n=n.par}
+    dot(a.x,a.y,D*26*(1.4-b),b*.6,b*.6,b*.6);
+  }
+  arcs=arcs.filter(a=>a.life>0);
+  /* ядро */
+  const cs=R*(.035+breath*.03);dot(CX,CY,cs*2.6,.16,.16,.18);dot(CX,CY,cs,.6,.6,.62);
+
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bufferSubData(gl.ARRAY_BUFFER,0,buf.subarray(0,q*32));
+  gl.drawElements(gl.TRIANGLES,q*6,gl.UNSIGNED_SHORT,0);
+}
+let lost=false;
+if(!gl){hint.textContent='Браузер не поддерживает WebGL. Откройте страницу в другом браузере.'}
+else{
+  cv.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true});
+  cv.addEventListener('webglcontextrestored',()=>{initGL();size();lost=false});
+  build();makeEls();initGL();size();addEventListener('resize',size);requestAnimationFrame(frame);
+}
+}
+</script></body></html>
